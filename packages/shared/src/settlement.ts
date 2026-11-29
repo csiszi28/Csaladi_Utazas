@@ -294,7 +294,7 @@ export interface CostSettlementStatus {
 /**
  * Költségenkénti állapot: ki fizette, ki mennyivel tartozik érte, és mennyi van már rendezve.
  * A rögzített kifizetések (fizető → kedvezményezett páronként) a költségeket sorrendben fedezik.
- * Ha az egész elszámolás már nulla (nincs fennmaradó átutalás), minden költség rendezett.
+ * Ha két ember között nincs fennmaradó átutalás, a köztük lévő tételek mind rendezettek.
  */
 export function buildCostSettlementStatuses(
   rawCtx: SettlementContext,
@@ -329,24 +329,26 @@ export function buildCostSettlementStatuses(
     if (pay.amountHuf - applied > 0) addPool(`${from}->${to}`, pay.amountHuf - applied);
   }
 
-  // 2) Ha az egész elszámolás már nulla, minden költség rendezett
-  const settlementAll = buildTripSettlement(rawCtx, rates);
-  const everythingSettled =
-    settlementAll.transfers.length > 0 &&
-    buildRemainingTransfers(settlementAll.transfers, settlementAll.balances, payments, aliases)
-      .length === 0;
+  // 2) Ha két ember között nincs fennmaradó átutalás (kifizették, vagy beszámítással
+  //    kioltották egymást), a köztük lévő összes tétel rendezett
+  const openPairs = new Set(
+    buildRemainingTransfers(buildPairwiseTransfers(allocations, adults), payments, aliases).map(
+      (t) => pairKey(t.fromId, t.toId)
+    )
+  );
 
   // 3) A fennmaradó (költség nélküli) kifizetések sorrendben fedezik a költségeket
   return allocations.map((alloc) => {
     const debtors: CostSettlementDebtor[] = [];
     for (const [id, amount] of alloc.debits) {
       if (id === alloc.payerId || amount <= 0) continue;
+      const pairSettled = !openPairs.has(pairKey(id, alloc.payerId));
       const direct = Math.min(directPaid.get(alloc.costId)?.get(id) ?? 0, amount);
       const key = `${id}->${alloc.payerId}`;
       const available = pools.get(key) ?? 0;
-      const fromPool = everythingSettled ? 0 : Math.min(amount - direct, available);
-      if (!everythingSettled) pools.set(key, available - fromPool);
-      const covered = everythingSettled ? amount : direct + fromPool;
+      const fromPool = pairSettled ? 0 : Math.min(amount - direct, available);
+      pools.set(key, available - fromPool);
+      const covered = pairSettled ? amount : direct + fromPool;
       debtors.push({ id, name: nameOf.get(id) ?? "?", amountHuf: amount, paidHuf: covered });
     }
     const owedHuf = debtors.reduce((sum, d) => sum + d.amountHuf, 0);
@@ -406,86 +408,57 @@ function buildPairwiseTransfers(
   );
 }
 
+/** Irányfüggetlen kulcs egy személypárra. */
+function pairKey(a: string, b: string): string {
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
 /**
- * A fennmaradó átutalások: a rögzített kifizetések levonódnak az adott fizető → kedvezményezett
- * átutalásból. Ha egy kifizetés nem illeszkedik egyetlen átutalásra sem (régi, egyszerűsített
- * átutalásra rögzítették), az egyenlegekből számolunk újra.
+ * A fennmaradó átutalások páronként: a két ember közötti nettó tartozásból levonódik minden,
+ * köztük rögzített kifizetés. A költségenkénti (bruttó) kifizetés megfordíthatja az irányt —
+ * ilyenkor a különbözet visszajár. Egy pár kifizetése soha nem rendezi át a többiek tartozását.
  */
 export function buildRemainingTransfers(
   transfers: SettlementTransfer[],
-  balances: PersonBalance[],
   payments: RecordedSettlementPaymentLike[],
-  aliases: Map<string, string> = new Map()
+  aliases: Map<string, string> = new Map(),
+  names: Map<string, string> = new Map()
 ): SettlementTransfer[] {
   const canon = (id: string) => aliases.get(id) ?? id;
-  const remaining = transfers.map((t) => ({ ...t }));
-  const adjusted = new Map(balances.map((b) => [b.id, b.balanceHuf]));
-  let unmatched = false;
+  const nameOf = new Map(names);
+  const ledger = new Map<string, { fromId: string; toId: string; amount: number }>();
+  const add = (fromId: string, toId: string, amount: number) => {
+    const key = pairKey(fromId, toId);
+    const entry = ledger.get(key) ?? { fromId, toId, amount: 0 };
+    entry.amount += entry.fromId === fromId ? amount : -amount;
+    ledger.set(key, entry);
+  };
 
+  for (const t of transfers) {
+    nameOf.set(t.fromId, t.fromName);
+    nameOf.set(t.toId, t.toName);
+    add(t.fromId, t.toId, t.amountHuf);
+  }
   for (const pay of payments) {
     const from = canon(pay.fromFamilyMemberId);
     const to = canon(pay.toFamilyMemberId);
-    if (adjusted.has(from)) adjusted.set(from, adjusted.get(from)! + pay.amountHuf);
-    if (adjusted.has(to)) adjusted.set(to, adjusted.get(to)! - pay.amountHuf);
-
-    let left = pay.amountHuf;
-    for (const t of remaining) {
-      if (left <= 0) break;
-      if (t.fromId !== from || t.toId !== to) continue;
-      const applied = Math.min(t.amountHuf, left);
-      t.amountHuf -= applied;
-      left -= applied;
-    }
-    if (left > 0) unmatched = true;
+    if (from !== to) add(from, to, -pay.amountHuf);
   }
 
-  if (unmatched) {
-    return simplifyTransfers(
-      balances.map((b) => ({ ...b, balanceHuf: adjusted.get(b.id) ?? b.balanceHuf }))
-    );
-  }
-  return remaining.filter((t) => t.amountHuf > 0);
-}
-
-function simplifyTransfers(balances: PersonBalance[]): SettlementTransfer[] {
-  type Entry = { id: string; name: string; amount: number };
-  const creditors: Entry[] = balances
-    .filter((b) => b.balanceHuf > 0)
-    .map((b) => ({ id: b.id, name: b.name, amount: b.balanceHuf }))
-    .sort((a, b) => b.amount - a.amount);
-
-  const debtors: Entry[] = balances
-    .filter((b) => b.balanceHuf < 0)
-    .map((b) => ({ id: b.id, name: b.name, amount: -b.balanceHuf }))
-    .sort((a, b) => b.amount - a.amount);
-
-  const transfers: SettlementTransfer[] = [];
-  let ci = 0;
-  let di = 0;
-
-  while (ci < creditors.length && di < debtors.length) {
-    const creditor = creditors[ci];
-    const debtor = debtors[di];
-    const amount = Math.min(creditor.amount, debtor.amount);
-
-    if (amount > 0) {
-      transfers.push({
-        fromId: debtor.id,
-        fromName: debtor.name,
-        toId: creditor.id,
-        toName: creditor.name,
-        amountHuf: amount,
-      });
-    }
-
-    creditor.amount -= amount;
-    debtor.amount -= amount;
-
-    if (creditor.amount <= 0) ci += 1;
-    if (debtor.amount <= 0) di += 1;
-  }
-
-  return transfers;
+  return [...ledger.values()]
+    .filter((e) => e.amount !== 0)
+    .map((e) => {
+      const fromId = e.amount > 0 ? e.fromId : e.toId;
+      const toId = e.amount > 0 ? e.toId : e.fromId;
+      return {
+        fromId,
+        fromName: nameOf.get(fromId) ?? "?",
+        toId,
+        toName: nameOf.get(toId) ?? "?",
+        amountHuf: Math.abs(e.amount),
+      };
+    })
+    .sort((x, y) => x.fromName.localeCompare(y.fromName, "hu") || y.amountHuf - x.amountHuf);
 }
 
 export interface RecordedSettlementPaymentLike {

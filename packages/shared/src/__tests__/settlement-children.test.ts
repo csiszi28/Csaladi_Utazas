@@ -210,17 +210,10 @@ describe("költséghez rendelt kifizetés", () => {
     expect(st[1]!.paidHuf).toBe(200);
   });
 
-  it("a fennmaradó átutalás a kifizetett egyenleg szerint számolódik", () => {
-    const balances = [
-      { id: "a", name: "A", balanceHuf: 2000 },
-      { id: "b", name: "B", balanceHuf: -2000 },
-    ];
+  it("a fennmaradó átutalásból levonódik a kifizetés", () => {
     const rest = buildRemainingTransfers(
       [{ fromId: "b", fromName: "B", toId: "a", toName: "A", amountHuf: 2000 }],
-      balances,
-      [
-        { fromFamilyMemberId: "b", toFamilyMemberId: "a", amountHuf: 500, costId: "c1" },
-      ]
+      [{ fromFamilyMemberId: "b", toFamilyMemberId: "a", amountHuf: 500, costId: "c1" }]
     );
     expect(rest).toEqual([expect.objectContaining({ fromId: "b", toId: "a", amountHuf: 1500 })]);
   });
@@ -268,17 +261,75 @@ describe("átutalások a fizetők szerint", () => {
     ]);
   });
 
-  it("a régi, egyszerűsített átutalásra rögzített kifizetés az egyenlegekből számolódik", () => {
-    const balances = [
-      { id: "a", name: "A", balanceHuf: 1000 },
-      { id: "b", name: "B", balanceHuf: 0 },
-      { id: "c", name: "C", balanceHuf: -1000 },
-    ];
+  it("a tartozás nélküli kifizetés visszajár, a többi sor nem változik", () => {
     const rest = buildRemainingTransfers(
       [{ fromId: "c", fromName: "C", toId: "b", toName: "B", amountHuf: 1000 }],
-      balances,
-      [{ fromFamilyMemberId: "c", toFamilyMemberId: "a", amountHuf: 400 }]
+      [{ fromFamilyMemberId: "c", toFamilyMemberId: "a", amountHuf: 400 }],
+      new Map(),
+      new Map([["a", "A"]])
     );
-    expect(rest).toEqual([expect.objectContaining({ fromId: "c", toId: "a", amountHuf: 600 })]);
+    expect(rest).toEqual([
+      expect.objectContaining({ fromId: "a", fromName: "A", toId: "c", amountHuf: 400 }),
+      expect.objectContaining({ fromId: "c", toId: "b", amountHuf: 1000 }),
+    ]);
+  });
+});
+
+describe("költségenkénti (bruttó) kifizetés oda-vissza tartozásnál", () => {
+  const names = ["zsolt", "adri", "attila", "agi", "sihu", "ildi", "netti", "d"];
+  const people = names.map((id) => ({ id, name: id, linkedUserId: `u-${id}`, ownerUserId: `u-${id}` }));
+  const ctx = {
+    participants: [...people, { id: "gyerek", name: "Gyerek", isChild: true, ownerUserId: "u-zsolt" }],
+    programs: [],
+    costs: [
+      { id: "szallas", title: "Szállás", amount: 657594, currency: "HUF", paidByFamilyMemberId: "zsolt" },
+      { id: "transzfer", title: "Transzfer", amount: 13500, currency: "HUF", paidByFamilyMemberId: "adri" },
+    ],
+  };
+  const pay = (from: string, to: string, amountHuf: number, costId?: string) => ({
+    fromFamilyMemberId: from,
+    toFamilyMemberId: to,
+    amountHuf,
+    costId,
+  });
+  const payments = [
+    ...["adri", "sihu", "ildi", "netti", "d"].map((id) => pay(id, "zsolt", 73066, "szallas")),
+    pay("zsolt", "adri", 3000, "transzfer"),
+  ];
+  const remaining = (list: ReturnType<typeof pay>[]) => {
+    const s = buildTripSettlement(ctx, rates);
+    return buildRemainingTransfers(s.transfers, list)
+      .map((t) => `${t.fromId}>${t.toId}:${t.amountHuf}`)
+      .sort();
+  };
+
+  it("mindenkinek költségenként külön sora marad, duplázás nélkül", () => {
+    expect(remaining(payments)).toEqual(
+      [
+        "agi>adri:1500",
+        "agi>zsolt:73066",
+        "attila>adri:1500",
+        "attila>zsolt:73066",
+        "d>adri:1500",
+        "ildi>adri:1500",
+        "netti>adri:1500",
+        "sihu>adri:1500",
+      ].sort()
+    );
+  });
+
+  it("ha csak az egyik irány van bruttóban kifizetve, a másik irány visszajár", () => {
+    expect(remaining([pay("adri", "zsolt", 73066, "szallas")])).toContain("zsolt>adri:3000");
+  });
+
+  it("a nettósított átutalás kifizetése mindkét költséget rendezi a pár között", () => {
+    const st = buildCostSettlementStatuses(ctx, rates, [pay("adri", "zsolt", 70066)]);
+    const leftOf = (costId: string, id: string) => {
+      const d = st.find((c) => c.costId === costId)!.debtors.find((x) => x.id === id)!;
+      return d.amountHuf - d.paidHuf;
+    };
+    expect(leftOf("szallas", "adri")).toBe(0);
+    expect(leftOf("transzfer", "zsolt")).toBe(0);
+    expect(leftOf("szallas", "attila")).toBe(73066);
   });
 });

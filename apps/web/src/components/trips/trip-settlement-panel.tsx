@@ -2,7 +2,7 @@
 import { useConfirmDelete } from "@/components/ui/confirm-dialog";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
-import { ArrowRight, Check, CheckCircle2, Info, Printer, Trash2 } from "lucide-react";
+import { CheckCircle2, Info, Printer, Trash2 } from "lucide-react";
 import {
   buildRemainingTransfers,
   buildCostSettlementStatuses,
@@ -16,9 +16,14 @@ import {
 import { useHufRates } from "@/components/exchange-rates-provider";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { Monogram } from "@/components/monogram";
+import {
+  SettlementCostCards,
+  SettlementTransferGroups,
+  huf,
+  transferKey,
+} from "@/components/trips/settlement-cards";
 import { useMemberAvatarUrl } from "@/components/member-avatar-provider";
 import {
   createSettlementPayment,
@@ -77,10 +82,6 @@ interface TripSettlementPanelProps {
   childMemberIds?: string[];
 }
 
-function huf(value: number) {
-  return `${value.toLocaleString("hu-HU")} Ft`;
-}
-
 function sumToPerson(transfers: SettlementTransfer[], personId: string) {
   return transfers
     .filter((t) => t.toId === personId)
@@ -93,23 +94,11 @@ function sumFromPerson(transfers: SettlementTransfer[], personId: string) {
     .reduce((sum, t) => sum + t.amountHuf, 0);
 }
 
-function PersonChip({
-  memberId,
-  name,
-  size = "sm",
-}: {
-  memberId?: string;
-  name: string;
-  size?: "sm" | "md";
-}) {
+function PersonChip({ memberId, name }: { memberId?: string; name: string }) {
   const avatarUrl = useMemberAvatarUrl(memberId);
   return (
     <span className="inline-flex min-w-0 items-center gap-2">
-      <Monogram
-        name={name}
-        imageUrl={avatarUrl}
-        className={size === "md" ? "h-8 w-8" : "h-6 w-6"}
-      />
+      <Monogram name={name} imageUrl={avatarUrl} className="h-8 w-8" />
       <span className="truncate font-medium">{name}</span>
     </span>
   );
@@ -215,16 +204,16 @@ export function TripSettlementPanel({
     () =>
       buildRemainingTransfers(
         settlement.transfers,
-        settlement.balances,
         payments.map((p) => ({
           fromFamilyMemberId: p.fromFamilyMemberId,
           toFamilyMemberId: p.toFamilyMemberId,
           amountHuf: p.amountHuf,
           costId: p.costId,
         })),
-        paymentAliases
+        paymentAliases,
+        new Map(trip.participants.map((p) => [p.familyMember.id, p.familyMember.name]))
       ),
-    [settlement.transfers, settlement.balances, payments, paymentAliases]
+    [settlement.transfers, payments, paymentAliases, trip.participants]
   );
 
   const tripChildren = useMemo(
@@ -283,10 +272,6 @@ export function TripSettlementPanel({
     });
   }, [settlement.balances, settlement.transfers, remainingTransfers]);
 
-  function transferKey(fromId: string, toId: string, costId?: string) {
-    return costId ? `${costId}:${fromId}->${toId}` : `${fromId}->${toId}`;
-  }
-
   function markPaid(fromId: string, toId: string, maxAmount: number, costId?: string) {
     const key = transferKey(fromId, toId, costId);
     const raw = partialAmounts[key];
@@ -335,6 +320,14 @@ export function TripSettlementPanel({
       }
     });
   }
+
+  const payProps = {
+    amounts: partialAmounts,
+    pending,
+    onAmountChange: (key: string, value: string) =>
+      setPartialAmounts((prev) => ({ ...prev, [key]: formatAmountInput(value) })),
+    onPay: markPaid,
+  };
 
   const confirmDelete = useConfirmDelete();
 
@@ -398,14 +391,14 @@ export function TripSettlementPanel({
             </p>
           ) : null}
         </div>
-        <ul className="divide-y">
+        <ul className="grid gap-px bg-border sm:grid-cols-2 lg:grid-cols-3">
           {liveBalances.map((balance) => {
             const positive = balance.liveBalanceHuf > 0;
             const negative = balance.liveBalanceHuf < 0;
             return (
-              <li key={balance.id} className="space-y-2.5 px-4 py-3.5">
+              <li key={balance.id} className="space-y-2.5 bg-card px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
-                  <PersonChip memberId={balance.id} name={balance.name} size="md" />
+                  <PersonChip memberId={balance.id} name={balance.name} />
                   <div className="text-right">
                     <p
                       className={cn(
@@ -435,61 +428,23 @@ export function TripSettlementPanel({
               </li>
             );
           })}
+          {liveBalances.length % 2 !== 0 ? (
+            <li aria-hidden className="hidden bg-card sm:block lg:hidden" />
+          ) : null}
+          {Array.from({ length: (3 - (liveBalances.length % 3)) % 3 }, (_, i) => (
+            <li key={`filler-${i}`} aria-hidden className="hidden bg-card lg:block" />
+          ))}
         </ul>
       </section>
 
       {remainingTransfers.length > 0 ? (
         <section className="space-y-3">
           <h3 className="text-sm font-semibold tracking-tight">Fennmaradó kiegyenlítések</h3>
-          <ul className="divide-y rounded-xl border bg-card">
-            {remainingTransfers.map((transfer, index) => {
-              const key = transferKey(transfer.fromId, transfer.toId);
-              return (
-                <li
-                  key={`${key}-${index}`}
-                  className="flex flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-4"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-                    <PersonChip memberId={transfer.fromId} name={transfer.fromName} />
-                    <ArrowRight className="h-4 w-4 shrink-0 text-foreground/50" aria-hidden />
-                    <PersonChip memberId={transfer.toId} name={transfer.toName} />
-                  </div>
-
-                  <p className="shrink-0 text-base font-bold tabular-nums sm:w-32 sm:text-right">
-                    {huf(transfer.amountHuf)}
-                  </p>
-
-                  <div className="flex shrink-0 items-center gap-2 print:hidden">
-                    <Input
-                      type="text"
-                      inputMode="numeric"
-                      placeholder="Részösszeg"
-                      value={partialAmounts[key] ?? ""}
-                      onChange={(e) =>
-                        setPartialAmounts((prev) => ({
-                          ...prev,
-                          [key]: formatAmountInput(e.target.value),
-                        }))
-                      }
-                      className="h-8 w-28 rounded-md text-sm"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-8 gap-1 rounded-md px-2.5 text-xs"
-                      disabled={pending}
-                      onClick={() =>
-                        markPaid(transfer.fromId, transfer.toId, transfer.amountHuf)
-                      }
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Kifizetve
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <SettlementTransferGroups
+            transfers={remainingTransfers}
+            costStatuses={costStatuses}
+            {...payProps}
+          />
         </section>
       ) : settlement.settledCostCount > 0 ? (
         <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-foreground">
@@ -498,94 +453,14 @@ export function TripSettlementPanel({
       ) : null}
 
       {sortedCostStatuses.length > 0 ? (
-        <section className="overflow-hidden rounded-xl border bg-card">
-          <div className="border-b px-4 py-3">
+        <section className="space-y-3">
+          <div>
             <h3 className="text-sm font-semibold tracking-tight">Költségek állapota</h3>
-            <p className="mt-0.5 text-xs text-foreground">
+            <p className="mt-0.5 text-xs text-muted-foreground">
               Melyik költséget fizették már ki. A kifizetések a költségeket sorrendben fedezik.
             </p>
           </div>
-          <ul className="divide-y">
-            {sortedCostStatuses.map((cost) => {
-              const remaining = cost.owedHuf - cost.paidHuf;
-              const badge =
-                cost.status === "settled"
-                  ? { label: "Kifizetve", className: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300" }
-                  : cost.status === "partial"
-                    ? { label: "Részben", className: "bg-amber-500/15 text-amber-800 dark:text-amber-300" }
-                    : { label: "Nyitott", className: "bg-destructive/10 text-destructive" };
-              return (
-                <li key={cost.costId} className="space-y-1.5 px-4 py-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="min-w-0 truncate text-sm font-medium">{cost.title}</p>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-md px-2 py-0.5 text-xs font-medium",
-                        badge.className
-                      )}
-                    >
-                      {badge.label}
-                    </span>
-                  </div>
-                  <p className="text-xs text-foreground">
-                    {huf(cost.totalHuf)} · fizette: {cost.payerName}
-                    {cost.status !== "settled"
-                      ? ` · még hátra: ${huf(remaining)}`
-                      : cost.owedHuf > 0
-                        ? ` · ${huf(cost.owedHuf)} rendezve`
-                        : ""}
-                  </p>
-                  {cost.debtors.length > 0 ? (
-                    <ul className="space-y-1.5 pt-0.5">
-                      {cost.debtors.map((d) => {
-                        const left = d.amountHuf - d.paidHuf;
-                        const key = transferKey(d.id, cost.payerId, cost.costId);
-                        return (
-                          <li key={d.id} className="space-y-1.5 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="min-w-0 truncate text-muted-foreground">{d.name}</span>
-                              <span className="shrink-0 tabular-nums text-muted-foreground">
-                                {left <= 0
-                                  ? `${huf(d.amountHuf)} ✓`
-                                  : `${huf(d.paidHuf)} / ${huf(d.amountHuf)}`}
-                              </span>
-                            </div>
-                            {left > 0 ? (
-                              <div className="flex items-center justify-end gap-1.5 print:hidden">
-                                <Input
-                                  type="text"
-                                  inputMode="numeric"
-                                  placeholder={huf(left)}
-                                  value={partialAmounts[key] ?? ""}
-                                  onChange={(e) =>
-                                    setPartialAmounts((prev) => ({
-                                      ...prev,
-                                      [key]: formatAmountInput(e.target.value),
-                                    }))
-                                  }
-                                  className="h-8 w-28 rounded-md text-xs"
-                                />
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-8 gap-1 rounded-md px-2.5 text-xs"
-                                  disabled={pending}
-                                  onClick={() => markPaid(d.id, cost.payerId, left, cost.costId)}
-                                >
-                                  <Check className="h-3 w-3" />
-                                  Kifizetve
-                                </Button>
-                              </div>
-                            ) : null}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+          <SettlementCostCards costs={sortedCostStatuses} {...payProps} />
         </section>
       ) : null}
 
@@ -597,7 +472,7 @@ export function TripSettlementPanel({
               {payments.length} tétel
             </span>
           </div>
-          <ul className="space-y-2">
+          <ul className="grid gap-2 lg:grid-cols-2">
             {payments.map((p) => (
               <li
                 key={p.id}
