@@ -1,3 +1,4 @@
+import { costGroup } from "../cost-allocation";
 import { describe, expect, it } from "vitest";
 import { buildCostSettlementStatuses, buildRemainingTransfers, buildSettlementAliasMap, buildTripSettlement } from "../settlement";
 import { applySettlementPayments } from "../settlement-payments";
@@ -331,5 +332,17 @@ describe("költségenkénti (bruttó) kifizetés oda-vissza tartozásnál", () =
     expect(leftOf("szallas", "adri")).toBe(0);
     expect(leftOf("transzfer", "zsolt")).toBe(0);
     expect(leftOf("szallas", "attila")).toBe(73066);
+  });
+});
+
+describe("költséglista szűrőcsoportja", () => {
+  it("a kapcsolat nélküli szállás kategóriájú költség a szállásokhoz tartozik", () => {
+    expect(costGroup({ category: "ACCOMMODATION" })).toBe("accommodation");
+  });
+
+  it("a programhoz kapcsolt költség program marad, a többi utazás", () => {
+    expect(costGroup({ category: "ACCOMMODATION", programId: "p1" })).toBe("program");
+    expect(costGroup({ category: "OTHER", accommodationId: "a1" })).toBe("accommodation");
+    expect(costGroup({ category: "TRANSPORT" })).toBe("trip");
   });
 });

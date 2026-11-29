@@ -333,6 +333,25 @@ export function computeScopedAmounts(
   return { perPerson: amount / participantCount, total: amount };
 }
 
+export type CostGroup = "trip" | "program" | "accommodation";
+
+/**
+ * A költséglista szűrőcsoportja — minden költség pontosan egybe tartozik.
+ * A kapcsolat (program / szállás) az elsődleges; a kapcsolat nélküli, „Szállás”
+ * kategóriájú költség is a szállásokhoz számít.
+ */
+export function costGroup(cost: {
+  category: string;
+  programId?: string | null;
+  accommodationId?: string | null;
+  transportId?: string | null;
+}): CostGroup {
+  if (cost.programId) return "program";
+  if (cost.accommodationId) return "accommodation";
+  if (!cost.transportId && cost.category === "ACCOMMODATION") return "accommodation";
+  return "trip";
+}
+
 export function sumCostsHuf(
   costs: { amount: number; currency: string }[],
   rates: HufRateMap = DEFAULT_HUF_RATES

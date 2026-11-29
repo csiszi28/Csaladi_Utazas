@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Plus, Pencil, Trash2 } from "lucide-react";
-import { COST_CATEGORY_LABELS } from "@csaladi-utazas/shared";
+import { COST_CATEGORY_LABELS, costGroup, type CostGroup } from "@csaladi-utazas/shared";
 import { CostAmountDisplay } from "@/components/cost-amount-display";
 import { Button } from "@/components/ui/button";
 import { CollapsiblePanel } from "@/components/ui/collapsible-panel";
@@ -13,7 +13,7 @@ import { TRIP_SECTION_BTN_CLASS } from "@/components/trips/trip-section-styles";
 import type { TripDetailRow } from "@/lib/queries/trips";
 
 type CostRow = TripDetailRow["costs"][number];
-type CostFilter = "all" | "trip" | "program" | "accommodation";
+type CostFilter = "all" | CostGroup;
 
 interface TripFinancesSectionProps {
   trip: TripDetailRow;
@@ -44,6 +44,7 @@ function costLevelLabel(
 ) {
   if (cost.programId) return programTitleById.get(cost.programId) ?? "Program";
   if (cost.accommodationId) return accommodationTitleById.get(cost.accommodationId) ?? "Szállás";
+  if (costGroup(cost) === "accommodation") return "Nincs konkrét szálláshoz kapcsolva";
   return "Utazás szint";
 }
 
@@ -62,25 +63,17 @@ export function TripFinancesSection({
 }: TripFinancesSectionProps) {
   const [costFilter, setCostFilter] = useState<CostFilter>("all");
 
-  const filteredCosts = useMemo(() => {
-    switch (costFilter) {
-      case "trip":
-        return costs.filter((c) => !c.programId && !c.accommodationId);
-      case "program":
-        return costs.filter((c) => Boolean(c.programId));
-      case "accommodation":
-        return costs.filter((c) => Boolean(c.accommodationId));
-      default:
-        return costs;
-    }
-  }, [costs, costFilter]);
+  const filteredCosts = useMemo(
+    () => (costFilter === "all" ? costs : costs.filter((c) => costGroup(c) === costFilter)),
+    [costs, costFilter]
+  );
 
   const filterCounts = useMemo(
     () => ({
       all: costs.length,
-      trip: costs.filter((c) => !c.programId && !c.accommodationId).length,
-      program: costs.filter((c) => c.programId).length,
-      accommodation: costs.filter((c) => c.accommodationId).length,
+      trip: costs.filter((c) => costGroup(c) === "trip").length,
+      program: costs.filter((c) => costGroup(c) === "program").length,
+      accommodation: costs.filter((c) => costGroup(c) === "accommodation").length,
     }),
     [costs]
   );
